@@ -17,8 +17,8 @@ class SessionConfig:
     enabled: bool = True
     state_db_file: str = "./agent_state.db"
     sessions_file: str = "./agent_state.db"  # Alias for backwards compatibility
-    idle_timeout_minutes: int = 30  # Auto-start a fresh native session if chat was quiet > 30 mins
-    max_turns_per_session: int = 15  # Auto-rotate session after N turns to prevent context bloat
+    idle_timeout_minutes: int = 0  # 0 = never auto-rotate on idle; session lasts until New Session
+    max_turns_per_session: int = 0  # 0 = unlimited turns; session lasts until New Session
     show_new_session_button: bool = True  # Show inline [🔄 New Session] button on replies
 
 
@@ -249,8 +249,8 @@ def load_config(config_path: str | Path = "config.yaml", env_path: Optional[str 
         enabled=bool(sess_raw.get("enabled", True)),
         state_db_file=db_file,
         sessions_file=db_file,
-        idle_timeout_minutes=int(sess_raw.get("idle_timeout_minutes", 30)),
-        max_turns_per_session=int(sess_raw.get("max_turns_per_session", 15)),
+        idle_timeout_minutes=int(sess_raw.get("idle_timeout_minutes", 0)),
+        max_turns_per_session=int(sess_raw.get("max_turns_per_session", 0)),
         show_new_session_button=bool(sess_raw.get("show_new_session_button", True)),
     )
 

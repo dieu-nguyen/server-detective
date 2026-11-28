@@ -28,6 +28,9 @@ from agent.telegram_bot import (
     is_telegram_parse_error,
     limit_telegram_chunks,
     needs_answer_document,
+    session_idle_policy_label,
+    session_rotation_policy_label,
+    session_turn_label,
     should_send_plain,
     split_telegram_message,
     telegram_html,
@@ -48,8 +51,8 @@ def test_config_loads_and_validates() -> None:
     assert cfg.engine.sdk_apikey.harness == "opencode"
     assert cfg.engine.cli_restrictions.enabled is False
     assert cfg.engine.session.state_db_file == "./agent_state.db"
-    assert cfg.engine.session.idle_timeout_minutes == 30
-    assert cfg.engine.session.max_turns_per_session == 15
+    assert cfg.engine.session.idle_timeout_minutes == 0
+    assert cfg.engine.session.max_turns_per_session == 0
     assert cfg.engine.cli_subscription.turn_log_file == "./logs/agent-turns.log"
     assert cfg.engine.cli_subscription.turn_log_max_bytes == 5242880
     assert cfg.engine.cli_subscription.turn_log_backup_count == 7
@@ -248,6 +251,38 @@ def test_sqlite_session_lifecycle_cross_tool_porting_and_session_reuse(tmp_path:
     assert st_idle.is_new_session is True
     assert st_idle.session_id != first_logical_sid
     assert "idle_timeout" in st_idle.rotation_reason
+
+
+def test_session_lasts_until_manual_reset(tmp_path: Path) -> None:
+    db_file = tmp_path / "agent_state.db"
+    mgr = SessionManager(db_path=db_file, idle_timeout_minutes=0, max_turns_per_session=0)
+    st = mgr.resolve_session("chat:topic", "cli_subscription:cursor")
+    sid = st.session_id
+    for i in range(20):
+        st = mgr.resolve_session("chat:topic", "cli_subscription:cursor")
+        assert st.session_id == sid
+        st = mgr.record_turn(st, f"q{i}", f"a{i}", "cur_keep")
+
+    with init_sqlite_db(db_file) as conn:
+        conn.execute(
+            "UPDATE sessions SET last_active_at = ? WHERE session_id = ?",
+            (time.time() - (24 * 60 * 60), sid),
+        )
+        conn.commit()
+
+    still = mgr.resolve_session("chat:topic", "cli_subscription:cursor")
+    assert still.session_id == sid
+    assert still.is_new_session is False
+
+    mgr.reset_chat_sessions("chat:topic")
+    fresh = mgr.resolve_session("chat:topic", "cli_subscription:cursor")
+    assert fresh.session_id != sid
+    assert fresh.is_new_session is True
+
+    assert session_turn_label(12, 0) == "Turn 12"
+    assert session_turn_label(12, 15) == "Turn 12/15"
+    assert session_idle_policy_label(0) == "no idle timeout"
+    assert session_rotation_policy_label(0, 0) == "until New Session (or /new)"
 
 
 def test_parse_cli_json_output_formats() -> None:
