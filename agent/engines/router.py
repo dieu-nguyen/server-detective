@@ -7,7 +7,7 @@ Routes each Telegram debugging turn to either:
 
 Manages:
 1. Native CLI session continuation (`--resume <id>` for Cursor/Claude, `--session <id>` for OpenCode/Pi).
-2. Automatic session rotation when idle > `idle_timeout_minutes` (30m) or `max_turns_per_session` (15) is reached.
+2. Optional session rotation when idle/turn limits are set above 0 (default is keep the session until New Session).
 3. **Cross-Tool Session Porting**: If a session started in Cursor CLI is switched to OpenCode API (or vice versa),
    the prior SQLite turn transcript is automatically seeded into the new tool and both native session IDs
    are linked under the same logical `session_id` in `agent_state.db`.

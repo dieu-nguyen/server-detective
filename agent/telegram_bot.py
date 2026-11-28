@@ -48,6 +48,29 @@ TELEGRAM_TRUNCATION_NOTE = (
 _LONG_URL_RE = re.compile(r"https?://\S{80,}", re.IGNORECASE)
 
 
+def session_turn_label(turn: int, max_turns: int) -> str:
+    if max_turns <= 0:
+        return f"Turn {turn}"
+    return f"Turn {turn}/{max_turns}"
+
+
+def session_idle_policy_label(idle_timeout_minutes: int) -> str:
+    if idle_timeout_minutes <= 0:
+        return "no idle timeout"
+    return f"{idle_timeout_minutes}m idle"
+
+
+def session_rotation_policy_label(idle_timeout_minutes: int, max_turns: int) -> str:
+    if idle_timeout_minutes <= 0 and max_turns <= 0:
+        return "until New Session (or /new)"
+    parts = []
+    if idle_timeout_minutes > 0:
+        parts.append(f"{idle_timeout_minutes}m idle")
+    if max_turns > 0:
+        parts.append(f"{max_turns} turns")
+    return " or ".join(parts)
+
+
 def _utf16_len(text: str) -> int:
     return len((text or "").encode("utf-16-le")) // 2
 
@@ -307,12 +330,12 @@ class TelegramOpsBot:
             f"• **SDK API Key Harness:** `{sdk_provider}`\n"
             f"• **Hard CLI Restrictions:** `{'enabled' if self.config.engine.cli_restrictions.enabled else 'disabled (prompt-only)'}`\n"
             f"• **Session Store:** SQLite (`{sess_cfg.state_db_file}`)\n"
-            f"• **Session Auto-Rotation:** Idle > `{sess_cfg.idle_timeout_minutes}m` or > `{sess_cfg.max_turns_per_session}` turns\n"
+            f"• **Session:** `{session_rotation_policy_label(sess_cfg.idle_timeout_minutes, sess_cfg.max_turns_per_session)}`\n"
             f"• **Registered Services:** `{', '.join(self.config.services.keys()) or 'None'}`\n\n"
             "**Commands:**\n"
             "• Ask any question in natural language to debug services, multi-file logs, source code, PM2, ngrok, n8n, or MySQL.\n"
             "• `/session` — View active & recent sessions (with `[🔁 Resume]` buttons)\n"
-            "• `/session <session_id>` — Reuse any old session (resets turn count to `0` & idle timer to `0m`, and ports context across Cursor/OpenCode!)\n"
+            "• `/session <session_id>` — Reuse any old session (and ports context across Cursor/OpenCode)\n"
             "• `/new` (or `/clear`) — Start a brand-new debugging session\n"
             "• `/status` — Quick snapshot of system resources & all registered services\n"
             "• `/services` — List all configured services, action log categories, & code paths\n"
@@ -478,8 +501,8 @@ class TelegramOpsBot:
                 update.effective_message,
                 f"🔁 **Session `{resumed.session_id}` Reactivated!**\n"
                 f"• **Topic:** {resumed.title or '(Untitled)'}\n"
-                f"• **Turn Counter Reset:** `0 / {sess_cfg.max_turns_per_session}` (Total historical turns: `{resumed.total_turns_ever}`)\n"
-                f"• **Idle Timer Reset:** `0.0m / {sess_cfg.idle_timeout_minutes}m`\n"
+                f"• **Turns:** `{session_turn_label(0, sess_cfg.max_turns_per_session)}` (Total historical turns: `{resumed.total_turns_ever}`)\n"
+                f"• **Idle:** `{session_idle_policy_label(sess_cfg.idle_timeout_minutes)}`\n"
                 f"• **Linked Native Tool IDs:** {native_summary}"
                 f"{port_note}",
             )
@@ -493,8 +516,8 @@ class TelegramOpsBot:
 
         lines = [
             f"🧵 **SQLite Session Manager (`{s_key}`)**",
-            f"• **Auto-Rotation Policy:** `{sess_cfg.idle_timeout_minutes}m` idle or `{sess_cfg.max_turns_per_session}` turns",
-            "• **Reuse Any Session:** `/session <session_id>` (resets turn count & idle timer)",
+            f"• **Session Policy:** `{session_rotation_policy_label(sess_cfg.idle_timeout_minutes, sess_cfg.max_turns_per_session)}`",
+            "• **Reuse Any Session:** `/session <session_id>`",
         ]
 
         if active:
@@ -506,9 +529,9 @@ class TelegramOpsBot:
             lines.append(
                 f"\n🟢 **Active Session: `{active['session_id']}`**\n"
                 f"  • Title: _{active['title']}_\n"
-                f"  • Window Turns: `{active['turn_count']} / {sess_cfg.max_turns_per_session}` "
+                f"  • Turns: `{session_turn_label(int(active['turn_count']), sess_cfg.max_turns_per_session)}` "
                 f"(Total turns: `{active['total_turns_ever']}`)\n"
-                f"  • Idle Time: `{idle_mins}m / {sess_cfg.idle_timeout_minutes}m`\n"
+                f"  • Idle Time: `{idle_mins}m` ({session_idle_policy_label(sess_cfg.idle_timeout_minutes)})\n"
                 f"  • Native Tool IDs: {native_str}"
             )
         else:
@@ -783,6 +806,7 @@ class TelegramOpsBot:
             max_turns = self.config.engine.session.max_turns_per_session
             logical_id = result.logical_session_id or "s_mem"
             native_short = (result.native_session_id or "mem")[:12]
+            turn_note = session_turn_label(result.session_turn, max_turns)
 
             if result.is_new_session:
                 reason_note = (
@@ -791,15 +815,15 @@ class TelegramOpsBot:
                     else ""
                 )
                 session_badge = (
-                    f"🆕 Session `{logical_id}` (native: `{native_short}` • Turn {result.session_turn}/{max_turns}{reason_note})"
+                    f"🆕 Session `{logical_id}` (native: `{native_short}` • {turn_note}{reason_note})"
                 )
             elif result.is_ported_across_tools:
                 session_badge = (
-                    f"🔀 Ported Session `{logical_id}` ➔ `{native_short}` (Turn {result.session_turn}/{max_turns})"
+                    f"🔀 Ported Session `{logical_id}` ➔ `{native_short}` ({turn_note})"
                 )
             else:
                 session_badge = (
-                    f"🔗 Resumed `{logical_id}` (native: `{native_short}` • Turn {result.session_turn}/{max_turns})"
+                    f"🔗 Resumed `{logical_id}` (native: `{native_short}` • {turn_note})"
                 )
 
             header = f"🤖 [{result.engine_used} • {result.provider_used}]\n{session_badge}\n\n"
@@ -945,8 +969,8 @@ class TelegramOpsBot:
                     query.message,
                     f"🔁 **Session `{resumed.session_id}` Reactivated** by @{user.username or user.id}!\n"
                     f"• **Topic:** {resumed.title or '(Untitled)'}\n"
-                    f"• **Turn Counter Reset:** `0 / {sess_cfg.max_turns_per_session}`\n"
-                    f"• **Idle Timer Reset:** `0.0m / {sess_cfg.idle_timeout_minutes}m`",
+                    f"• **Turns:** `{session_turn_label(0, sess_cfg.max_turns_per_session)}`\n"
+                    f"• **Idle:** `{session_idle_policy_label(sess_cfg.idle_timeout_minutes)}`",
                 )
             return
 

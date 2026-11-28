@@ -13,8 +13,8 @@ Why SQLite (`agent_state.db`):
      links both native IDs to the same session!
 3. Supports `/session <id>` (by logical ID, prefix, or any tool's native CLI ID):
    - Reactivates that historical session for the current Telegram chat/topic.
-   - Resets `turn_count = 0` and `last_active_at = now` so you get a full fresh turn budget and
-     idle timeout window on top of the resumed session.
+   - Resets `turn_count = 0` and `last_active_at = now`. Auto-rotation is off unless
+     `idle_timeout_minutes` / `max_turns_per_session` are set above 0.
 """
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ def init_sqlite_db(db_path: str | Path) -> sqlite3.Connection:
 class SessionManager:
     """
     SQLite-backed session manager supporting:
-    - Automatic idle-timeout & max-turn rotation
+    - Optional idle-timeout & max-turn rotation (disabled when those limits are 0)
     - Cross-tool session porting (e.g. Cursor CLI <-> OpenCode API <-> Python SDK)
     - Reusing any historical session via `/session <id>` (resets turn count & idle timer)
     """
@@ -136,14 +136,18 @@ class SessionManager:
     def __init__(
         self,
         db_path: str | Path = "./agent_state.db",
-        idle_timeout_minutes: int = 30,
-        max_turns_per_session: int = 15,
+        idle_timeout_minutes: int = 0,
+        max_turns_per_session: int = 0,
         max_history_messages: int = 12,
         enabled: bool = True,
     ) -> None:
         self.db_path = Path(db_path)
-        self.idle_timeout_seconds = max(60, int(idle_timeout_minutes) * 60)
-        self.max_turns_per_session = max(1, int(max_turns_per_session))
+        idle_mins = int(idle_timeout_minutes)
+        turns = int(max_turns_per_session)
+        # 0 (or negative) disables that auto-rotation rule. Session continues until
+        # the user clicks New Session, /new, or /clear.
+        self.idle_timeout_seconds = 0 if idle_mins <= 0 else max(60, idle_mins * 60)
+        self.max_turns_per_session = 0 if turns <= 0 else max(1, turns)
         self.max_history_messages = max(2, int(max_history_messages))
         self.enabled = enabled
         with self._conn() as conn:
@@ -218,8 +222,8 @@ class SessionManager:
 
     def resolve_session(self, telegram_key: str, provider_key: str) -> ActiveSessionState:
         """
-        Resolve the active session for `telegram_key`, rotating to a new session if idle > limit
-        or turns >= max_turns, and seamlessly porting context if `provider_key` changed!
+        Resolve the active session for `telegram_key`. Auto-rotates only when idle/turn
+        limits are set above 0. Otherwise the same session continues until New Session.
         """
         now = time.time()
         with self._conn() as conn:
@@ -244,8 +248,12 @@ class SessionManager:
             total_turns = int(row["total_turns_ever"])
             idle_seconds = now - last_active
 
-            # Rule 1: Idle timeout exceeded -> Auto-rotate to a brand new session
-            if idle_seconds > self.idle_timeout_seconds and total_turns > 0:
+            # Rule 1: Idle timeout exceeded -> Auto-rotate (skipped when idle_timeout_minutes is 0)
+            if (
+                self.idle_timeout_seconds > 0
+                and idle_seconds > self.idle_timeout_seconds
+                and total_turns > 0
+            ):
                 idle_mins = int(idle_seconds // 60)
                 return self._create_new_session_row(
                     conn,
@@ -254,8 +262,8 @@ class SessionManager:
                     f"idle_timeout ({idle_mins}m quiet > {self.idle_timeout_seconds // 60}m limit)",
                 )
 
-            # Rule 2: Turn limit reached -> Auto-rotate to a brand new session
-            if turns >= self.max_turns_per_session:
+            # Rule 2: Turn limit reached -> Auto-rotate (skipped when max_turns_per_session is 0)
+            if self.max_turns_per_session > 0 and turns >= self.max_turns_per_session:
                 return self._create_new_session_row(
                     conn,
                     telegram_key,
@@ -378,8 +386,7 @@ class SessionManager:
         2. Exact or prefix match on any tool's `native_session_id` (e.g. Cursor or OpenCode ID), OR
         3. If `target_id` is an external CLI session ID not yet in SQLite, import & register it!
 
-        Resets `turn_count = 0` and `last_active_at = now` so the user gets a full fresh
-        15-turn and 30-minute idle window on the resumed session.
+        Resets `turn_count = 0` and `last_active_at = now` on the resumed session.
         """
         needle = target_id.strip()
         if not needle:
